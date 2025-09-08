@@ -1,12 +1,15 @@
 @echo off
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0xcode.ps1" %*
+
+rem @echo off
 rem setlocal enabledelayedexpansion
 rem mkdir .\xcode
 rem mkdir .\done
 
-set FNAME=%*
-if "%2"=="" set "FNAME=%~1"
+rem set FNAME=%*
+rem if "%2"=="" set "FNAME=%~1"
  
-powershell d:\dev\bin\xcode.ps1 -InputFile \"%FNAME%\"
+rem powershell d:\dev\bin\xcode.ps1 -InputFile \"%FNAME%\"
 rem set "OUTNAME=!FNAME:~0,-4!.mp4"
 
 rem echo FNAME=%FNAME%

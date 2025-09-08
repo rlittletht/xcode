@@ -1,12 +1,53 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true, Position = 0)]
-    [string]$InputFile
+    [Parameter(Mandatory = $false)]
+    [string]$InputFile,
+
+    [Parameter(Mandatory = $false)]
+    [string]$InputDir,
+
+    [Parameter(Mandatory = $false)]
+    [int]$Cores = 1,
+
+    [Parameter(Mandatory = $false)]
+    [int]$MbAllowedToGrow = 25,
+
+    [Parameter(Mandatory = $false)]
+    [ValidateSet('top-left', 'bottom-right', 'top-right','bottom-right-offset', $null)]
+    [string]$BlurLocation = $null,
+
+    [Parameter(Mandatory = $false)]
+    [int]$TrimLeading = 0,
+
+    [Parameter(Mandatory = $false)]
+    [int]$TargetLength = 0,
+
+    [Parameter(Mandatory = $false)]
+    [int]$BlurWidthPercent = 22,
+
+    [Parameter(Mandatory = $false)]
+    [int]$BlurHeightPercent = 8,
+
+    [Parameter(Mandatory = $false)]
+    [int]$BlurXOffsetPercent = 10,
+
+    [Parameter(Mandatory = $false)]
+    [int]$BlurYOffsetPercent = 10,
+
+    [Parameter(Mandatory = $false)]
+    [int]$MoveOnCompletion = $true
+
 )
+
+if (-not $InputFile -and -not $InputDir)
+{
+    Write-Error "You must specify either -InputFile or -InputDir."
+    exit 2
+}
 
 function TranscodeFile
 {
-    param([string]$InputFile, [string]$XcDir, [string]$BiggerDir, [string]$DoneDir)
+    param([string]$InputFile, [string]$XcDir, [string]$BiggerDir, [string]$DoneDir, [string]$BlurLocation, [int]$TrimLeading, [int]$MbAllowedToGrow, [int]$TargetLength, [float] $BlurWidth, [float] $BlurHeight, [bool]$MoveOnCompletion)
 
     # Ensure input exists
     if (-not (Test-Path -LiteralPath $InputFile))
@@ -15,6 +56,7 @@ function TranscodeFile
         exit 2
     }
 
+    Write-Host "Processing file: $InputFile, trim=$TrimLeading, targetlen=$TargetLength, blur=$BlurLocation, bw=$BlurWidth, bh=$BlurHeight"
 
     # Build output name
     $outBase = [IO.Path]::GetFileNameWithoutExtension($InputFile)
@@ -31,9 +73,36 @@ function TranscodeFile
         '-b:v', '922k'
         '-maxrate', '10M'
         '-bufsize', '10M'
-        '-err_detect', 'ignore_err'
-        $outPath
-    )
+        '-err_detect', 'ignore_err');
+
+    if ($TrimLeading -gt 0)
+    {
+        $ffArgs += @('-ss', "$TrimLeading")
+    }    
+
+    if ($TargetLength -gt 0)
+    {
+        $ffArgs += @('-to', "$TargetLength")
+    }
+
+    $filter = @()
+
+
+    if ($BlurLocation -eq 'top-left')
+    {
+        $filter=@('-filter_complex', "[0:v]crop=w=iw*${BlurWidth}:h=ih*${BlurHeight}:x=0:y=0,boxblur=luma_radius=10:luma_power=1:chroma_radius=9:chroma_power=1[blurred];[0:v][blurred]overlay=x=0:y=0")
+    }
+    elseif ($BlurLocation -eq 'bottom-right')
+    {
+        $filter=@('-filter_complex', "[0:v]crop=w=iw*${BlurWidth}:h=ih*${BlurHeight}:x=iw*(1-${BlurWidth}):y=ih*(1-${BlurHeight}),boxblur=luma_radius=10:luma_power=1:chroma_radius=9:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(1-${BlurWidth}):y=main_h*(1-${BlurHeight})")
+    }
+   elseif ($BlurLocation -eq 'top-right')
+    {
+        $filter=@('-filter_complex', "[0:v]crop=w=iw*${BlurWidth}:h=ih*${BlurHeight}:x=iw*(1-${BlurWidth}):y=0,boxblur=luma_radius=10:luma_power=1:chroma_radius=9:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(1-${BlurWidth}):y=0")
+    }
+    $ffArgs += $filter
+    $ffArgs += $outPath
+
     & ffmpeg @ffArgs
     $exit = $LASTEXITCODE
 
@@ -51,7 +120,7 @@ function TranscodeFile
                 Write-Warning "Failed to remove failed output '$outPath': $_"
             }
         }
-        exit $exit
+        return
     }
 
     # --- Success path: compare sizes and extensions ---
@@ -66,7 +135,7 @@ function TranscodeFile
 
     $extDifferent = ($origExt.ToLowerInvariant() -ne $outExt.ToLowerInvariant())
 
-    if ($outSize -gt $origSize -or -not $extDifferent)
+    if ($outSize -gt $origSize + ($MbAllowedToGrow * 1024 * 1024) -or $extDifferent)
     {
         $destOut = Join-Path -Path $BiggerDir -ChildPath $outName
         Move-Item -LiteralPath $outPath -Destination $destOut -Force
@@ -74,10 +143,13 @@ function TranscodeFile
         $origCopyDest = Join-Path -Path $XcDir -ChildPath ([IO.Path]::GetFileName($inputfile))
         Copy-Item -LiteralPath $inputfile -Destination $origCopyDest -Force
 
-        Write-Host "Output not smaller and extension same; moved to 'xcode\\bigger' and copied original into 'xcode'."
+        Write-Host "Output not smaller or extensions different; moved to 'xcode\\bigger' and copied original into 'xcode'."
     }
 
-    Move-Item -LiteralPath $inputfile -Destination $DoneDir -Force
+    if ($MoveOnCompletion -eq $true)
+    {
+        Move-Item -LiteralPath $inputfile -Destination $DoneDir -Force
+    }
 }
 
 # Ensure output folders
@@ -88,7 +160,76 @@ New-Item -ItemType Directory -Path $xcDir   -Force | Out-Null
 New-Item -ItemType Directory -Path $doneDir -Force | Out-Null
 New-Item -ItemType Directory -Path $biggerDir -Force | Out-Null
 
-TranscodeFile -InputFile $InputFile -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir
-exit $exit
+$blurWidth = $BlurWidthPercent / 100.0
+$blurHeight = $BlurHeightPercent / 100.0
+
+if ($InputDir)
+{
+    if (-not (Test-Path -LiteralPath $InputDir -PathType Container))
+    {
+        Write-Error "Input directory not found: $InputDir"
+        exit 2
+    }
+    $files = Get-ChildItem -Path $InputDir -File
+
+    if ($Cores -le 1)
+    {
+        foreach ($file in $files)
+        {
+            TranscodeFile -InputFile $file.FullName -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir -BlurLocation $BlurLocation -TrimLeading $TrimLeading -MbAllowedToGrow $MbAllowedToGrow -TargetLength $TargetLength -BlurWidth $blurWidth -BlurHeight $blurHeight -MoveOnCompletion $MoveOnCompletion
+        }
+        exit 0
+    }
+    else
+    {
+        $jobs = @()
+        foreach ($file in $files)
+        {
+            # Wait if we have reached the max number of jobs
+            while ($jobs.Count -ge $Cores)
+            {
+                $finished = Wait-Job -Job $jobs -Any -Timeout 1
+                # Display output from finished jobs as they complete
+                foreach ($job in $jobs | Where-Object { $_.State -ne 'Running' })
+                {
+                    Receive-Job -Job $job
+                }
+                # Remove completed jobs from the list
+                $jobs = $jobs | Where-Object { $_.State -eq 'Running' }
+            }
+            $jobs += Start-Job -ScriptBlock {
+                param($f, $xc, $big, $done, $blur, $trim, $mbGrow, $targetLen, $blurW, $blurH, $moveOnComp)
+                ${function:TranscodeFile} = ${using:function:TranscodeFile}
+                TranscodeFile -InputFile $f -XcDir $xc -BiggerDir $big -DoneDir $done -BlurLocation $blur -TrimLeading $trim -MbAllowedToGrow $mbGrow -TargetLength $targetLen -BlurWidth $blurW -BlurHeight $blurH -MoveOnCompletion $moveOnComp
+            } -ArgumentList $file.FullName, $xcDir, $biggerDir, $doneDir, $BlurLocation, $TrimLeading, $MbAllowedToGrow, $TargetLength, $blurWidth, $blurHeight, $MoveOnCompletion
+        }
+        # Wait for all jobs to finish and display their output as they complete
+        while ($jobs.Count -gt 0)
+        {
+            Start-Sleep -Seconds 1
+            $finished = Wait-Job -Job $jobs -Any -Timeout 0
+            # Output any new output from all jobs (including running)
+            Get-Job | Receive-Job
+            #        foreach ($job in $jobs)
+            #        {
+            #            Receive-Job -Job $job -Keep
+            #        }
+            # Output and remove completed jobs
+            foreach ($job in $jobs | Where-Object { $_.State -ne 'Running' })
+            {
+                # Final output (if any left)
+                Receive-Job -Job $job
+                Remove-Job -Job $job
+            }
+            $jobs = $jobs | Where-Object { $_.State -eq 'Running' }
+        }
+    }
+    exit 0
+}
+elseif ($InputFile)
+{
+    TranscodeFile -InputFile $InputFile -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir -BlurLocation $BlurLocation -TrimLeading $TrimLeading -MbAllowedToGrow $MbAllowedToGrow -TargetLength $TargetLength -BlurWidth $blurWidth -BlurHeight $blurHeight -MoveOnCompletion $MoveOnCompletion 
+    exit $exit
+}
 
 
