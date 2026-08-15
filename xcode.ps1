@@ -10,10 +10,10 @@ param(
     [int]$Cores = 1,
 
     [Parameter(Mandatory = $false)]
-    [int]$MbAllowedToGrow = 25,
+    [int]$MbAllowedToGrow = 50,
 
     [Parameter(Mandatory = $false)]
-    [ValidateSet('top-left', 'top-left-bottom-right', 'top-left-offset', 'bottom-right', 'top-right', 'bottom-right-offset','bottom-left', $null)]
+    [ValidateSet('top-left', 'top-left-bottom-right', 'bottom-left-offset', 'top-left-offset', 'bottom-right', 'top-right', 'top-right-offset', 'bottom-right-offset', 'bottom-left', $null)]
     [string]$BlurLocation = $null,
 
     [Parameter(Mandatory = $false)]
@@ -38,8 +38,13 @@ param(
     [int]$MoveOnCompletion = $true,
 
     [Parameter(Mandatory = $false)]
-    [bool]$Test = $false
+    [bool]$Test = $false,
 
+    [Parameter(Mandatory = $false)]
+    [int]$ChromaRadius = 0,
+
+    [Parameter(Mandatory = $false)]
+    [int]$LumaRadius = 0
 )
 
 if (-not $InputFile -and -not $InputDir)
@@ -56,12 +61,24 @@ if ($Test -eq $true)
 
 function TranscodeFile
 {
-    param([string]$InputFile, [string]$XcDir, [string]$BiggerDir, [string]$DoneDir, [string]$BlurLocation, [int]$TrimLeading, [int]$MbAllowedToGrow, [int]$TargetLength, [float] $BlurWidthPercent, [float] $BlurHeightPercent, [bool]$MoveOnCompletion, [int]$BlurXOffsetPercent, [int]$BlurYOffsetPercent)
+    param([string]$InputFile, [string]$XcDir, [string]$BiggerDir, [string]$DoneDir, [string]$BlurLocation, [int]$MbAllowedToGrow, [bool]$MoveOnCompletion)
 
-    $blurWidth = $BlurWidthPercent / 100.0
-    $blurHeight = $BlurHeightPercent / 100.0
-    $blurXOffset = $BlurXOffsetPercent / 100.0
-    $blurYOffset = $BlurYOffsetPercent / 100.0
+    $blurWidth = $script:BlurWidthPercent / 100.0
+    $blurHeight = $script:BlurHeightPercent / 100.0
+    $blurXOffset = $script:BlurXOffsetPercent / 100.0
+    $blurYOffset = $script:BlurYOffsetPercent / 100.0
+
+    $lumaRadius = 10
+    if ($script:LumaRadius -gt 0)
+    {
+        $lumaRadius = $script:LumaRadius
+    }
+
+    $chromaRadius = $script:BlurHeightPercent
+    if ($script:ChromaRadius -gt 0)
+    {
+        $chromaRadius = $script:ChromaRadius
+    }
 
     # Ensure input exists
     if (-not (Test-Path -LiteralPath $InputFile))
@@ -70,64 +87,99 @@ function TranscodeFile
         exit 2
     }
 
-    Write-Host "Processing file: $InputFile, trim=$TrimLeading, targetlen=$TargetLength, blur=$BlurLocation, bw=$blurWidth, bh=$blurHeight"
+    Write-Host "Processing file: $InputFile, trim=$script:TrimLeading, targetlen=$script:TargetLength, blur=$BlurLocation, bw=$blurWidth, bh=$blurHeight"
 
     # Build output name
     $outBase = [IO.Path]::GetFileNameWithoutExtension($InputFile)
     $outName = "$outBase.mp4"
     $outPath = Join-Path -Path $XcDir -ChildPath $outName
 
-    Write-Host "FNAME=$InputFile"
-    Write-Host "OUT=$outName"
+    Write-Host "`nEncoding: name=$InputFile`n===================================================================================================="
 
     # Run ffmpeg
     $ffArgs = @(
-        '-i', $InputFile
-        '-vcodec', 'libx265'
+        '-i', $InputFile,
+        '-hide_banner',
+        '-stats',
+        '-loglevel','error',
+        '-vcodec', 'libx265',
+        '-x265-params', 'log-level=error',
         '-b:v', '922k'
         '-maxrate', '10M'
         '-bufsize', '10M'
+        '-map', '0:v?'
+        '-map', '0:a?'
         '-err_detect', 'ignore_err');
 
-    if ($TrimLeading -gt 0)
+    if ($script:TrimLeading -gt 0)
     {
-        $ffArgs += @('-ss', "$TrimLeading")
-    }    
+        $ffArgs += @('-ss', "$script:TrimLeading")
+    }
 
-    if ($TargetLength -gt 0)
+    if ($script:TargetLength -gt 0)
     {
-        $ffArgs += @('-to', "$TargetLength")
+        $ffArgs += @('-to', "$script:TargetLength")
     }
 
     $filter = @()
 
-
     if ($BlurLocation -eq 'top-left')
     {
-        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=0:y=0,boxblur=luma_radius=10:luma_power=1:chroma_radius=${BlurHeightPercent}:chroma_power=1[blurred];[0:v][blurred]overlay=x=0:y=0")
+        $srcX = 0;
+        $srcY = 0;
     }
     elseif ($BlurLocation -eq 'bottom-left')
     {
-        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=0:y=ih*(1-${blurHeight}),boxblur=luma_radius=10:luma_power=1:chroma_radius=${BlurHeightPercent}:chroma_power=1[blurred];[0:v][blurred]overlay=x=0:y=main_h*(1-${blurHeight})")
+        $srcX = 0;
+        $srcY = 1 - $blurHeight;
+    }
+    elseif ($BlurLocation -eq 'bottom-left-offset')
+    {
+        $srcX = $blurXOffset;
+        $srcY = 1 - $blurYOffset;
     }
     elseif ($BlurLocation -eq 'top-left-offset')
     {
-        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*${blurXOffset}:y=ih*${blurYOffset},boxblur=luma_radius=10:luma_power=1:chroma_radius=${BlurHeightPercent}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*${blurXOffset}:y=main_h*${blurYOffset}")
+        $srcX = $blurXOffset;
+        $srcY = $blurYOffset;
+    }
+    elseif ($BlurLocation -eq 'top-right-offset')
+    {
+        $srcX = 1- $blurWidth - $blurXOffset;
+        $srcY = $blurYOffset;
     }
     elseif ($BlurLocation -eq 'bottom-right')
     {
-        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*(1-${blurWidth}):y=ih*(1-${blurHeight}),boxblur=luma_radius=10:luma_power=1:chroma_radius=${BlurHeightPercent}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(1-${blurWidth}):y=main_h*(1-${blurHeight})")
+        $srcX = 1 - $blurWidth;
+        $srcY = 1 - $blurHeight;
     }
     elseif ($BlurLocation -eq 'bottom-right-offset')
     {
-        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*(1-${blurWidth}):y=ih*(1-${blurHeight}),boxblur=luma_radius=10:luma_power=1:chroma_radius=${BlurHeightPercent}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(1-${blurWidth} - $blurXOffset):y=main_h*(1-${blurHeight} - $blurYOffset)")
+        $srcX = 1 - $blurWidth - $blurXOffset; 
+        $srcY = 1 - $blurHeight - $blurYOffset;
     }
     elseif ($BlurLocation -eq 'top-right')
     {
-        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*(1-${blurWidth}):y=0,boxblur=luma_radius=10:luma_power=1:chroma_radius=${BlurHeightPercent}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(1-${blurWidth}):y=0")
+        $srcX = 1 - $blurWidth; 
+        $srcY = 0;
     }
-    Write-Host "Filter: $filter"
+
+    if ($BlurLocation -eq 'top-left-bottom-right')
+    {
+        $srcX = 1 - $blurWidth; 
+        $srcY = 0;
+        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*(${srcX}):y=ih*(${srcY}),boxblur=luma_radius=${lumaRadius}:luma_power=1:chroma_radius=${chromaRadius}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(${srcX}):y=main_h*(${srcY})")
+        $srcX = 0;
+        $srcY = 1 - $blurHeight;
+        $filter += @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*(${srcX}):y=ih*(${srcY}),boxblur=luma_radius=${lumaRadius}:luma_power=1:chroma_radius=${chromaRadius}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(${srcX}):y=main_h*(${srcY})")
+    }
+    elseif ($BlurLocation -ne $null -and $BlurLocation -ne '')
+    {
+        $filter = @('-filter_complex', "[0:v]crop=w=iw*${blurWidth}:h=ih*${blurHeight}:x=iw*(${srcX}):y=ih*(${srcY}),boxblur=luma_radius=${lumaRadius}:luma_power=1:chroma_radius=${chromaRadius}:chroma_power=1[blurred];[0:v][blurred]overlay=x=main_w*(${srcX}):y=main_h*(${srcY})")
+        Write-Host "Filter: $filter"
+    }
     $ffArgs += $filter
+
     $ffArgs += $outPath
 
     & ffmpeg @ffArgs
@@ -162,7 +214,7 @@ function TranscodeFile
 
     $extDifferent = ($origExt.ToLowerInvariant() -ne $outExt.ToLowerInvariant())
 
-    if ($outSize -gt $origSize + ($MbAllowedToGrow * 1024 * 1024) -or $extDifferent)
+    if ($outSize -gt $origSize + ($MbAllowedToGrow * 1024 * 1024) -and -not $extDifferent -and $BlurLocation -eq $null)
     {
         $destOut = Join-Path -Path $BiggerDir -ChildPath $outName
         Move-Item -LiteralPath $outPath -Destination $destOut -Force
@@ -200,7 +252,7 @@ if ($InputDir)
     {
         foreach ($file in $files)
         {
-            TranscodeFile -InputFile $file.FullName -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir -BlurLocation $BlurLocation -TrimLeading $TrimLeading -MbAllowedToGrow $MbAllowedToGrow -TargetLength $TargetLength -BlurWidthPercent $BlurWidthPercent -BlurHeightPercent $BlurHeightPercent -MoveOnCompletion $MoveOnCompletion -BlurXOffsetPercent $BlurXOffsetPercent -BlurYOffsetPercent $BlurYOffsetPercent
+            TranscodeFile -InputFile $file.FullName -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir -BlurLocation $BlurLocation -MbAllowedToGrow $MbAllowedToGrow -MoveOnCompletion $MoveOnCompletion
         }
         exit 0
     }
@@ -222,10 +274,10 @@ if ($InputDir)
                 $jobs = $jobs | Where-Object { $_.State -eq 'Running' }
             }
             $jobs += Start-Job -ScriptBlock {
-                param($f, $xc, $big, $done, $blur, $trim, $mbGrow, $targetLen, $blurWPercent, $blurHPercent, $moveOnComp, $blurXOffsetPercent, $blurYOffsetPercent)
+                param($f, $xc, $big, $done, $blur, $mbGrow, $moveOnComp)
                 ${function:TranscodeFile} = ${using:function:TranscodeFile}
-                TranscodeFile -InputFile $f -XcDir $xc -BiggerDir $big -DoneDir $done -BlurLocation $blur -TrimLeading $trim -MbAllowedToGrow $mbGrow -TargetLength $targetLen -BlurWidthPercent $blurWPercent -BlurHeightPercent $blurHPercent -MoveOnCompletion $moveOnComp -BlurXOffsetPercent $blurXOffsetPercent -BlurYOffsetPercent $blurYOffsetPercent
-            } -ArgumentList $file.FullName, $xcDir, $biggerDir, $doneDir, $BlurLocation, $TrimLeading, $MbAllowedToGrow, $TargetLength, $BlurWidthPercent, $BlurHeightPercent, $MoveOnCompletion, $BlurXOffsetPercent, $BlurYOffsetPercent
+                TranscodeFile -InputFile $f -XcDir $xc -BiggerDir $big -DoneDir $done -BlurLocation $blur -MbAllowedToGrow $mbGrow -MoveOnCompletion $moveOnComp
+            } -ArgumentList $file.FullName, $xcDir, $biggerDir, $doneDir, $BlurLocation, $MbAllowedToGrow, $MoveOnCompletion
         }
         # Wait for all jobs to finish and display their output as they complete
         while ($jobs.Count -gt 0)
@@ -252,7 +304,7 @@ if ($InputDir)
 }
 elseif ($InputFile)
 {
-    TranscodeFile -InputFile $InputFile -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir -BlurLocation $BlurLocation -TrimLeading $TrimLeading -MbAllowedToGrow $MbAllowedToGrow -TargetLength $TargetLength -BlurWidthPercent $BlurWidthPercent -BlurHeightPercent $BlurHeightPercent -MoveOnCompletion $MoveOnCompletion -BlurXOffsetPercent $BlurXOffsetPercent -BlurYOffsetPercent $BlurYOffsetPercent
+    TranscodeFile -InputFile $InputFile -XcDir $xcDir -BiggerDir $biggerDir -DoneDir $doneDir -BlurLocation $BlurLocation -MbAllowedToGrow $MbAllowedToGrow -MoveOnCompletion $MoveOnCompletion
     exit $exit
 }
 
